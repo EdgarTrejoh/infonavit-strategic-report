@@ -19,7 +19,11 @@ from contract_validator import (
 
 # ✅ IMPORTA TU ETL EXCEL→CSV (ajusta el nombre del archivo si aplica)
 # Opción A (recomendado): sii_excel_etl.py
-from sii_excel_etl import ejecutar_archivo_excel, ejecutar_concentrado
+from sii_excel_etl import (
+    ejecutar_archivo_excel,
+    ejecutar_concentrado,
+    sincronizar_consolidado_autoritativo,
+)
 # Opción B: si tu archivo se llama infonavit_etl.py
 # from infonavit_etl import procesar_archivo_sii, ejecutar_concentrado
 
@@ -114,17 +118,8 @@ class DataManager:
                 ruta_error=config.ETL_RUTA_ERROR,
             )
 
-            # Si ya existe consolidado, anexamos y deduplicamos por id_reporte
-            if csv_out.exists():
-                historico = pd.read_csv(csv_out)
-                df_out = pd.concat([historico, df_nuevo], ignore_index=True)
-                if "id_reporte" in df_out.columns:
-                    df_out = df_out.drop_duplicates(subset=["id_reporte"], keep="last")
-            else:
-                df_out = df_nuevo
-
-            df_out.to_csv(csv_out, index=False, encoding="utf-8-sig")
-            logger.info("CSV consolidado actualizado: %s", csv_out)
+            sincronizar_consolidado_autoritativo(str(csv_out), df_nuevo)
+            logger.info("CSV consolidado sincronizado autoritativamente: %s", csv_out)
 
             return str(csv_out)
 
