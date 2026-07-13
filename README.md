@@ -18,7 +18,7 @@ El proyecto esta orientado a ejecucion operativa local y a una API de solo lectu
 - API FastAPI publicada en Cloud Run y validada.
 - Reporte extendido con inflacion comparable, familias de linea, efecto mezcla y lectura asistida por IA.
 - Release GitHub actual: `v0.10.0-ai-executive-engine`.
-- Estado vigente de pruebas: `168 passed`.
+- Estado vigente de pruebas: `208 passed, 1 skipped` sin `TEST_DATABASE_URL`.
 - Diagnostico protegido de metricas DB disponible en local: `/diagnostics/db-metrics`.
 - En PostgreSQL, la API consulta explicitamente `public.infonavit_historico` para evitar diferencias por `search_path`.
 - Validacion productiva end-to-end completada el 2026-06-17: reporte extendido, inflacion comparable e IA responden correctamente en Cloud Run.
@@ -284,27 +284,89 @@ Configuracion:
 
 ```yaml
 database:
-  enabled: true
+  enabled: false
   fail_on_error: false
   health_check: true
 ```
 
 Comportamiento:
 
-- `enabled: false`: genera reporte sin tocar PostgreSQL.
-- `enabled: true` y `fail_on_error: false`: intenta sincronizar; si falla, continua con el PDF.
-- `enabled: true` y `fail_on_error: true`: si PostgreSQL falla, detiene la ejecucion.
+- `enabled: false`: genera el reporte sin tocar PostgreSQL; es la configuracion obligatoria en esta fase.
+- La sincronizacion autoritativa remota permanece manual y separada de `main.py`.
+- No debe habilitarse `database.enabled` hasta definir una integracion automatica que suministre alcance y confirmacion explicitos.
 
-El migrador usa `id_reporte` para upsert incremental en `infonavit_historico`.
+### Sincronizacion autoritativa PostgreSQL
+
+El flujo remoto usa exclusivamente las tres tablas permanentes existentes:
+
+```text
+SII_concentrado_v3.csv
+        |
+        v
+public.infonavit_historico_stg     staging permanente del ultimo CSV validado
+        |
+        v
+public.infonavit_historico         tabla productiva consultada por la API
+
+public.infonavit_historico_resp    snapshot historico de recuperacion, solo lectura
+```
+
+`public.infonavit_historico_stg` se vacia y carga dentro de la misma transaccion. En dry-run la carga se revierte. Produccion solo puede cambiar para periodos autorizados y se promueven altas, modificaciones reales y eliminaciones de claves obsoletas. Los periodos fuera del alcance permanecen intactos.
+
+`public.infonavit_historico_resp` no se trunca, recarga ni actualiza automaticamente. Puede compararse con produccion mediante `--verify-backup-table`. La opcion `--require-backup-match` exige coincidencia antes de una ejecucion real y se recomienda principalmente para la primera sincronizacion autoritativa. Despues de una actualizacion correcta, RESP es un snapshot historico y no debe asumirse como una copia permanentemente sincronizada de produccion.
+
+El migrador:
+
+- valida estrictamente el CSV antes de conectarse;
+- exige tablas, columnas, tipos compatibles y unicidad existentes; no crea tablas, indices ni constraints;
+- adquiere un advisory lock transaccional;
+- carga staging por lotes y valida conteos, IDs, periodos, creditos y montos;
+- ignora cambios exclusivos de `timestamp` al clasificar modificaciones;
+- actualiza solo `valor`, `periodicidad`, `fuente` y `timestamp` para cambios reales;
+- exporta las filas productivas afectadas a `respaldos/postgresql/*.csv.gz` antes de modificar produccion;
+- genera CSV comparativo y JSON de ejecucion en `logs/postgresql/`;
+- hace rollback completo ante cualquier error, incluido un fallo de respaldo local;
+- requiere una credencial de migracion separada de la credencial read-only de la API.
 
 Uso seguro del migrador manual:
 
 ```powershell
 python migrate_csv_to_pg.py --help
-python migrate_csv_to_pg.py --run --yes --csv-path SII_concentrado_v3.csv
+
+# Dry-run por manifest ETL; es el modo predeterminado
+python migrate_csv_to_pg.py --dry-run `
+  --manifest-path logs/runs/run_YYYYMMDD_HHMMSS_ffffff.json `
+  --csv-path SII_concentrado_v3.csv
+
+# Dry-run por periodos explicitos
+python migrate_csv_to_pg.py --dry-run `
+  --period 2026-01 --period 2026-02 --period 2026-03 `
+  --csv-path SII_concentrado_v3.csv
+
+# Primera ejecucion autoritativa
+python migrate_csv_to_pg.py --run --yes --require-backup-match `
+  --manifest-path logs/runs/run_YYYYMMDD_HHMMSS_ffffff.json `
+  --csv-path SII_concentrado_v3.csv
+
+# Ejecuciones posteriores
+python migrate_csv_to_pg.py --run --yes `
+  --manifest-path logs/runs/run_YYYYMMDD_HHMMSS_ffffff.json `
+  --csv-path SII_concentrado_v3.csv
+
+# Conciliacion extraordinaria de todos los periodos del CSV
+python migrate_csv_to_pg.py --dry-run --all-periods `
+  --csv-path SII_concentrado_v3.csv
 ```
 
-Por seguridad, `python migrate_csv_to_pg.py` y `python migrate_csv_to_pg.py --help` no ejecutan migraciones. La carga real requiere confirmacion explicita con `--run --yes`.
+Para una operacion real se requieren `--run`, `--yes` y exactamente una estrategia de alcance: `--manifest-path`, uno o mas `--period`, o `--all-periods`. El modo predeterminado es dry-run y siempre revierte staging y cualquier cambio transaccional.
+
+Despues de una ejecucion real:
+
+1. revisar el JSON y CSV comparativos;
+2. validar conteos e IDs unicos;
+3. validar creditos y montos por periodo;
+4. ejecutar una segunda corrida en dry-run y confirmar cero altas, modificaciones y eliminaciones;
+5. conservar el respaldo local, metadata y reportes conforme a la politica de retencion.
 
 Validacion recomendada en PostgreSQL:
 
@@ -642,7 +704,7 @@ Credenciales de base por minimo privilegio:
 
 - La API debe usar `DATABASE_URL` con un usuario PostgreSQL/Supabase de solo lectura.
 - El usuario de API debe tener permisos `SELECT` sobre `public.infonavit_historico` y vistas analiticas futuras, si se crean.
-- El migrador `migrate_csv_to_pg.py` debe usar una credencial admin/migration separada para cargas y upsert.
+- El migrador `migrate_csv_to_pg.py` debe usar una credencial admin/migration separada para staging y sincronizacion autoritativa.
 - Cloud Run debe recibir solo la credencial read-only de la API.
 - La credencial admin/migration no debe configurarse en Cloud Run.
 - No se crea tabla `app_users` todavia. Esa tabla queda para una fase posterior si se implementan login, clientes, permisos por usuario o auditoria funcional.
@@ -731,7 +793,7 @@ Validacion productiva actualizada el 2026-06-17:
 
 - Prueba local con OpenAI: exitosa.
 - Publicacion Cloud Run con OpenAI: validada y exitosa.
-- Validacion local posterior de ese hito: `144 passed`; estado vigente de la suite local: `168 passed`.
+- Validacion local posterior de ese hito: `144 passed`; estado vigente de la suite local: `208 passed, 1 skipped` sin `TEST_DATABASE_URL`.
 - `/diagnostics/db-metrics` confirma 10,904 filas para 2025-2026 y 5,452 filas por metrica de monto/creditos con usuario `api_readonly`.
 - `/mini-report/extended/json` recupera monto, creditos, ticket promedio, familias de linea, inflacion comparable y variaciones reales.
 - `/mini-report/ai/json` responde con `ai_insight.available=true`, lectura estatal, cruces recomendados pendientes y salida normalizada sin mojibake.
@@ -782,7 +844,7 @@ Cobertura minima actual:
 Resultado esperado actual:
 
 ```text
-La suite completa debe pasar con `python -m pytest -q`. En la ultima validacion local se obtuvo `168 passed`.
+La suite completa debe pasar con `python -m pytest -q`. En la ultima validacion local se obtuvo `208 passed, 1 skipped`; la prueba omitida requiere `TEST_DATABASE_URL` y un PostgreSQL aislado.
 ```
 
 El warning historico de pandas/pyarrow dejo de aparecer tras la actualizacion a `pandas==3.0.3`.

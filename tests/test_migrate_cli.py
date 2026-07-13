@@ -4,7 +4,7 @@ import migrate_csv_to_pg
 def test_migrate_cli_help_does_not_execute_migration(capsys, monkeypatch):
     called = False
 
-    def fake_migrate(csv_path):
+    def fake_migrate(csv_path, **kwargs):
         nonlocal called
         called = True
         return True
@@ -24,7 +24,7 @@ def test_migrate_cli_help_does_not_execute_migration(capsys, monkeypatch):
 def test_migrate_cli_without_run_does_not_execute_migration(monkeypatch):
     called = False
 
-    def fake_migrate(csv_path):
+    def fake_migrate(csv_path, **kwargs):
         nonlocal called
         called = True
         return True
@@ -40,7 +40,7 @@ def test_migrate_cli_without_run_does_not_execute_migration(monkeypatch):
 def test_migrate_cli_requires_explicit_yes(monkeypatch):
     called = False
 
-    def fake_migrate(csv_path):
+    def fake_migrate(csv_path, **kwargs):
         nonlocal called
         called = True
         return True
@@ -56,14 +56,16 @@ def test_migrate_cli_requires_explicit_yes(monkeypatch):
 def test_migrate_cli_runs_only_with_run_and_yes(monkeypatch):
     received_csv_path = None
 
-    def fake_migrate(csv_path):
+    def fake_migrate(csv_path, **kwargs):
         nonlocal received_csv_path
         received_csv_path = csv_path
         return True
 
     monkeypatch.setattr(migrate_csv_to_pg, "migrate", fake_migrate)
 
-    exit_code = migrate_csv_to_pg.main(["--run", "--yes", "--csv-path", "custom.csv"])
+    exit_code = migrate_csv_to_pg.main(
+        ["--run", "--yes", "--all-periods", "--csv-path", "custom.csv"]
+    )
 
     assert exit_code == 0
     assert received_csv_path == "custom.csv"
