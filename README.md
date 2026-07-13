@@ -18,7 +18,7 @@ El proyecto esta orientado a ejecucion operativa local y a una API de solo lectu
 - API FastAPI publicada en Cloud Run y validada.
 - Reporte extendido con inflacion comparable, familias de linea, efecto mezcla y lectura asistida por IA.
 - Release GitHub actual: `v0.10.0-ai-executive-engine`.
-- Estado vigente de pruebas: `144 passed`.
+- Estado vigente de pruebas: `168 passed`.
 - Diagnostico protegido de metricas DB disponible en local: `/diagnostics/db-metrics`.
 - En PostgreSQL, la API consulta explicitamente `public.infonavit_historico` para evitar diferencias por `search_path`.
 - Validacion productiva end-to-end completada el 2026-06-17: reporte extendido, inflacion comparable e IA responden correctamente en Cloud Run.
@@ -164,10 +164,68 @@ Comportamiento:
 - Si un archivo procesa bien y `mover_procesados: true`, se copia a `datos_procesados/`.
 - Si `mover_procesados: false`, no se copia a procesados.
 
+### Política de actualización del consolidado SII
+
+Los archivos mensuales publicados por el Sistema de Informacion Infonavit pueden incluir ajustes, reclasificaciones o correcciones retroactivas correspondientes a periodos previamente publicados. Por esta razon, los datos historicos deben considerarse sujetos a revision y el CSV consolidado representa la version mas reciente procesada de la fuente disponible para cada periodo.
+
+El ETL ya no considera definitivo un mes previamente cargado ni omite automaticamente los periodos existentes. Cuando un archivo contiene periodos ya registrados, realiza una sincronizacion autoritativa por periodo:
+
+1. identifica los pares unicos de `anio` y `mes` incluidos en el archivo procesado;
+2. retira del consolidado unicamente los registros correspondientes a esos periodos;
+3. incorpora nuevamente la version completa procesada de esos periodos;
+4. conserva sin cambios los periodos que no esten incluidos en el archivo fuente.
+
+Esta politica permite reflejar:
+
+- correcciones en valores existentes;
+- nuevas combinaciones de estado, linea, producto y metrica;
+- eliminacion o consolidacion de combinaciones que ya no aparezcan en la fuente;
+- incorporacion de nuevos meses;
+- ejecuciones repetidas sin duplicar registros.
+
+> **Nota metodológica:** Las cifras históricas contenidas en el consolidado pueden cambiar entre ejecuciones debido a revisiones, reclasificaciones o correcciones retroactivas publicadas en los archivos fuente. El proceso conserva como referencia la versión más reciente procesada para cada periodo. Por ello, las variaciones observadas respecto de ejecuciones anteriores no necesariamente representan errores del ETL, sino que pueden corresponder a actualizaciones realizadas por la fuente de información.
+
+No debe asumirse que toda diferencia historica proviene necesariamente de la fuente. El proceso genera validaciones y reportes comparativos para distinguir entre cambios en la fuente, transformaciones realizadas por el ETL y posibles anomalias que requieran revision.
+
+Controles aplicados antes de reemplazar el consolidado:
+
+- agrupacion por `anio`, `mes`, `estado`, `linea`, `producto` y `metrica` antes de generar `id_reporte`;
+- validacion de unicidad y estabilidad de `id_reporte`, construido sin depender de `valor`, `timestamp` u otros datos mutables;
+- validacion de columnas obligatorias, nulos y valores vacios;
+- comparacion de conteos, numero de creditos y montos por periodo;
+- validacion del archivo temporal antes de publicarlo como consolidado;
+- respaldo del consolidado anterior en `respaldo/`;
+- escritura temporal y reemplazo atomico del CSV;
+- conservacion del archivo original si ocurre un fallo antes o durante el reemplazo;
+- reporte comparativo por periodo en `logs/runs/sync_YYYYMMDD_HHMMSS_ffffff.csv`;
+- manifest de ejecucion con resultados de archivos, sincronizacion, respaldo y errores.
+
+### Comportamiento esperado en cada actualizacion mensual
+
+1. Descargar o recibir el archivo actualizado.
+2. Verificar el nombre, formato y contenido basico del archivo fuente.
+3. Ejecutar el ETL local.
+4. Revisar el reporte comparativo por periodo.
+5. Investigar variaciones extraordinarias o inconsistencias.
+6. Aprobar el nuevo consolidado local.
+7. Sincronizar posteriormente con PostgreSQL, cuando corresponda.
+
+Advertencias operativas:
+
+- no sustituir manualmente `SII_concentrado_v3.csv`;
+- no ejecutar la carga a PostgreSQL o Supabase sin revisar previamente las validaciones y diferencias por periodo;
+- conservar los respaldos y reportes de cada ejecucion segun la politica de retencion que se defina.
+
+Alcance actual:
+
+- la sincronizacion autoritativa esta implementada en el CSV local;
+- PostgreSQL y Supabase continuan como procesos separados;
+- esta modificacion no implica sincronizacion automática con bases de datos remotas.
+
 El ETL genera manifests en:
 
 ```text
-logs/runs/run_YYYYMMDD_HHMMSS.json
+logs/runs/run_YYYYMMDD_HHMMSS_ffffff.json
 ```
 
 Campos principales:
@@ -210,12 +268,14 @@ Validaciones principales:
 
 - columnas obligatorias;
 - `id_reporte` presente;
-- duplicados de `id_reporte`;
+- unicidad y estabilidad dimensional de `id_reporte`;
+- agrupacion dimensional previa a la generacion de `id_reporte`;
 - `anio` valido;
 - `mes` entre 1 y 12;
 - `valor` numerico;
 - catalogo de estados;
 - metricas reconocidas;
+- conteos, numero de creditos y montos por periodo antes del reemplazo;
 - advertencia por comparabilidad temporal parcial.
 
 ## PostgreSQL
@@ -363,7 +423,7 @@ Validacion de solo lectura Supabase -> `data_access.py` -> `report_metrics.py` -
 - Contrato `df_master`: OK.
 - JSON serializable: OK.
 - Variacion YTD comparable: 15.93%.
-- Advertencia metodologica esperada: comparacion YTD, no anios completos.
+- Advertencia metodológica esperada: comparacion YTD, no anios completos.
 
 Riesgos pendientes:
 
@@ -440,7 +500,7 @@ Integracion opcional de inflacion:
 - Para 2026 vs 2025 con corte a mes 4, el factor se calcula con: promedio INPC enero-abril 2026 / promedio INPC enero-abril 2025.
 - Este criterio aplica porque el reporte compara agregados YTD, no observaciones puntuales.
 - `INFLACION_COPILOT_TIMEOUT_SECONDS` controla el timeout de consulta al servicio de inflacion. Es util ante cold starts de Cloud Run. Si no existe, no es numerica o es menor o igual a cero, se usa `20`; el maximo permitido es `60`.
-- Si el servicio no esta configurado o no responde, el reporte sigue funcionando y agrega warning metodologico. El cliente reintenta una vez ante `ReadTimeout`.
+- Si el servicio no esta configurado o no responde, el reporte sigue funcionando y agrega warning metodológico. El cliente reintenta una vez ante `ReadTimeout`.
 
 Para agregados anuales o YTD, el reporte usa inflacion promedio comparable, no inflacion punto a punto. La inflacion punto a punto sirve para equivalencias de poder adquisitivo entre dos fechas; la inflacion promedio comparable sirve para deflactar montos agregados de periodos.
 
@@ -496,7 +556,7 @@ Cruces futuros pendientes, no integrados todavia:
 
 Estos cruces no deben interpretarse como ya integrados hasta que existan datos, validacion y contrato especifico. La inflacion INPC solo debe interpretarse como integrada cuando `inflation_context.available=true`.
 
-Si falta la metrica `Numero de creditos formalizados` en el periodo consultado, el reporte extendido no rellena creditos ni ticket con ceros silenciosos: devuelve valores nulos y agrega warning metodologico. La metrica real en base conserva acentos (`Número de créditos formalizados`).
+Si falta la metrica `Numero de creditos formalizados` en el periodo consultado, el reporte extendido no rellena creditos ni ticket con ceros silenciosos: devuelve valores nulos y agrega warning metodológico. La metrica real en base conserva acentos (`Número de créditos formalizados`).
 
 ## API minima FastAPI
 
@@ -671,7 +731,7 @@ Validacion productiva actualizada el 2026-06-17:
 
 - Prueba local con OpenAI: exitosa.
 - Publicacion Cloud Run con OpenAI: validada y exitosa.
-- Validacion local posterior: `144 passed`.
+- Validacion local posterior de ese hito: `144 passed`; estado vigente de la suite local: `168 passed`.
 - `/diagnostics/db-metrics` confirma 10,904 filas para 2025-2026 y 5,452 filas por metrica de monto/creditos con usuario `api_readonly`.
 - `/mini-report/extended/json` recupera monto, creditos, ticket promedio, familias de linea, inflacion comparable y variaciones reales.
 - `/mini-report/ai/json` responde con `ai_insight.available=true`, lectura estatal, cruces recomendados pendientes y salida normalizada sin mojibake.
@@ -711,13 +771,18 @@ Cobertura minima actual:
 - ETL operativo con Excel invalido;
 - manifest y zona de error;
 - CSV en carpeta marcado como `skipped`.
+- sincronizacion autoritativa de periodos existentes;
+- ejecucion repetida sin duplicados;
+- correcciones, combinaciones nuevas, combinaciones eliminadas y meses nuevos;
+- estabilidad de `id_reporte` y saneamiento de duplicados dimensionales;
+- respaldo, escritura atomica y conservacion del CSV original ante fallos de reemplazo;
 - smoke test de grafica principal con salida PNG temporal.
 - politica de retencion en modo deshabilitado, dry-run y limpieza real controlada.
 
 Resultado esperado actual:
 
 ```text
-La suite completa debe pasar con `python -m pytest -q`. En la ultima validacion local productiva se obtuvo `144 passed`.
+La suite completa debe pasar con `python -m pytest -q`. En la ultima validacion local se obtuvo `168 passed`.
 ```
 
 El warning historico de pandas/pyarrow dejo de aparecer tras la actualizacion a `pandas==3.0.3`.
@@ -726,7 +791,7 @@ El warning historico de pandas/pyarrow dejo de aparecer tras la actualizacion a 
 
 ## CI GitHub Actions
 
-El repositorio incluye `.github/workflows/ci.yml` para validar automaticamente:
+El repositorio incluye `.github/workflows/ci.yml` para validar automáticamente:
 
 - `python -m pytest -q` con Python 3.11;
 - `docker build -t infonavit-strategic-report-api .`.

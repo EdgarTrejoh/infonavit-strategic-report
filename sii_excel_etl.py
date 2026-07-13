@@ -11,7 +11,10 @@ import logging
 import os
 import re
 import shutil
+import tempfile
+import unicodedata
 from datetime import datetime
+from pathlib import Path
 
 import pandas as pd
 
@@ -98,9 +101,271 @@ def normalizar_estado(nombre):
 
 
 def generar_id_reporte(row):
-    """Crea una llave unica para PostgreSQL."""
-    cadena = f"{row['anio']}_{row['mes']}_{row['estado']}_{row['linea']}_{row['producto']}_{row['metrica']}"
+    """Crea una llave estable usando solo periodo y dimensiones inmutables."""
+    dimensiones = ("anio", "mes", "estado", "linea", "producto", "metrica")
+    valores = []
+    for dimension in dimensiones:
+        valor = row[dimension]
+        if pd.isna(valor):
+            raise ValueError(f"No se puede generar id_reporte: {dimension} es nulo.")
+        if dimension == "anio":
+            valor = int(float(valor))
+        elif dimension in ("mes", "estado"):
+            valor = float(valor)
+        valores.append(str(valor).strip())
+    cadena = "_".join(valores)
     return hashlib.md5(cadena.encode()).hexdigest()
+
+
+COLUMNAS_OBLIGATORIAS = [
+    "id_reporte",
+    "anio",
+    "estado",
+    "mes",
+    "linea",
+    "producto",
+    "metrica",
+    "valor",
+    "periodicidad",
+    "fuente",
+    "timestamp",
+]
+
+
+def _texto_normalizado(valor):
+    texto = unicodedata.normalize("NFKD", str(valor).lower())
+    return "".join(char for char in texto if not unicodedata.combining(char))
+
+
+def _tipo_metrica(metrica):
+    texto = _texto_normalizado(metrica)
+    if "numero de creditos" in texto:
+        return "creditos"
+    if "monto" in texto:
+        return "monto"
+    return None
+
+
+def _validar_dataframe_consolidado(df, contexto, require_unique_id=True):
+    errores = []
+    faltantes = [col for col in COLUMNAS_OBLIGATORIAS if col not in df.columns]
+    if faltantes:
+        raise ValueError(f"Validacion critica ({contexto}): faltan columnas {faltantes}.")
+
+    for col in COLUMNAS_OBLIGATORIAS:
+        invalidos = df[col].isna()
+        if df[col].dtype == object:
+            invalidos = invalidos | (df[col].astype(str).str.strip() == "")
+        if invalidos.any():
+            errores.append(f"{col}: {int(invalidos.sum())} nulos/vacios")
+
+    duplicados = int(df.duplicated(subset=["id_reporte"], keep=False).sum())
+    if duplicados and require_unique_id:
+        errores.append(f"id_reporte: {duplicados} filas duplicadas")
+
+    anios = pd.to_numeric(df["anio"], errors="coerce")
+    meses = pd.to_numeric(df["mes"], errors="coerce")
+    estados = pd.to_numeric(df["estado"], errors="coerce")
+    valores = pd.to_numeric(df["valor"], errors="coerce")
+    if anios.isna().any() or (anios <= 0).any():
+        errores.append("anio contiene valores invalidos")
+    if meses.isna().any() or (~meses.between(1, 12)).any():
+        errores.append("mes contiene valores fuera de 1-12")
+    if estados.isna().any():
+        errores.append("estado contiene valores no numericos")
+    if valores.isna().any():
+        errores.append("valor contiene valores no numericos")
+
+    if not errores:
+        ids_esperados = df.apply(generar_id_reporte, axis=1)
+        ids_actuales = df["id_reporte"].astype(str)
+        ids_inestables = int((ids_actuales != ids_esperados).sum())
+        if ids_inestables:
+            errores.append(
+                f"id_reporte: {ids_inestables} claves no corresponden a periodo y dimensiones"
+            )
+
+    if errores:
+        raise ValueError(f"Validacion critica ({contexto}): " + "; ".join(errores) + ".")
+
+
+def _filtrar_periodos(df, periodos):
+    if df.empty or periodos.empty:
+        return df.iloc[0:0].copy()
+    marcado = df.merge(periodos.assign(_periodo=True), on=["anio", "mes"], how="left")
+    return marcado[marcado["_periodo"].notna()].drop(columns=["_periodo"])
+
+
+def _resumen_metricas_por_periodo(df):
+    if df.empty:
+        return {}
+    trabajo = df.copy()
+    trabajo["_tipo_metrica"] = trabajo["metrica"].map(_tipo_metrica)
+    trabajo["valor"] = pd.to_numeric(trabajo["valor"], errors="coerce").fillna(0.0)
+    resumen = {}
+    for (anio, mes), grupo in trabajo.groupby(["anio", "mes"]):
+        resumen[(int(anio), int(mes))] = {
+            "creditos": float(grupo.loc[grupo["_tipo_metrica"] == "creditos", "valor"].sum()),
+            "monto": float(grupo.loc[grupo["_tipo_metrica"] == "monto", "valor"].sum()),
+        }
+    return resumen
+
+
+def _crear_reporte_sincronizacion(historico_periodos, nuevos):
+    metricas_anteriores = _resumen_metricas_por_periodo(historico_periodos)
+    metricas_nuevas = _resumen_metricas_por_periodo(nuevos)
+    periodos = nuevos[["anio", "mes"]].drop_duplicates().sort_values(["anio", "mes"])
+    columnas_mutables = ["valor", "periodicidad", "fuente"]
+    reporte = []
+
+    for periodo in periodos.itertuples(index=False):
+        anio, mes = int(periodo.anio), int(periodo.mes)
+        anteriores = historico_periodos[
+            (historico_periodos["anio"] == anio) & (historico_periodos["mes"] == mes)
+        ].copy()
+        actuales = nuevos[(nuevos["anio"] == anio) & (nuevos["mes"] == mes)].copy()
+        ids_anteriores = set(anteriores["id_reporte"].astype(str))
+        ids_actuales = set(actuales["id_reporte"].astype(str))
+        comunes = ids_anteriores & ids_actuales
+        modificados = 0
+        if comunes:
+            antes_idx = anteriores.set_index("id_reporte")
+            nuevo_idx = actuales.set_index("id_reporte")
+            for id_reporte in comunes:
+                antes = antes_idx.loc[id_reporte, columnas_mutables]
+                despues = nuevo_idx.loc[id_reporte, columnas_mutables]
+                if any(str(antes[col]) != str(despues[col]) for col in columnas_mutables):
+                    modificados += 1
+
+        antes_metricas = metricas_anteriores.get((anio, mes), {"creditos": 0.0, "monto": 0.0})
+        nuevas_metricas = metricas_nuevas.get((anio, mes), {"creditos": 0.0, "monto": 0.0})
+        reporte.append(
+            {
+                "anio": anio,
+                "mes": mes,
+                "registros_anteriores": len(anteriores),
+                "registros_nuevos": len(actuales),
+                "registros_agregados": len(actuales) - len(comunes),
+                "registros_modificados": modificados,
+                "registros_eliminados": len(anteriores) - len(comunes),
+                "diferencia_creditos": nuevas_metricas["creditos"] - antes_metricas["creditos"],
+                "diferencia_monto": nuevas_metricas["monto"] - antes_metricas["monto"],
+            }
+        )
+    return reporte
+
+
+def _validar_reconciliacion(historico, nuevos, final, periodos):
+    finales_periodo = _filtrar_periodos(final, periodos).sort_values("id_reporte").reset_index(drop=True)
+    nuevos_ordenados = nuevos.sort_values("id_reporte").reset_index(drop=True)
+    columnas_comparacion = [col for col in COLUMNAS_OBLIGATORIAS if col != "timestamp"]
+    try:
+        pd.testing.assert_frame_equal(
+            finales_periodo[columnas_comparacion],
+            nuevos_ordenados[columnas_comparacion],
+            check_dtype=False,
+            check_like=False,
+        )
+    except AssertionError as exc:
+        raise ValueError(
+            "Validacion critica (reconciliacion): los periodos finales no coinciden con la fuente autoritativa."
+        ) from exc
+
+    historico_periodos = _filtrar_periodos(historico, periodos)
+    if len(final) != len(historico) - len(historico_periodos) + len(nuevos):
+        raise ValueError("Validacion critica (reconciliacion): conteo final inconsistente.")
+
+    esperado_metricas = _resumen_metricas_por_periodo(nuevos)
+    final_metricas = _resumen_metricas_por_periodo(finales_periodo)
+    if set(esperado_metricas) != set(final_metricas):
+        raise ValueError("Validacion critica (reconciliacion): faltan periodos en el resultado final.")
+    for periodo, esperado in esperado_metricas.items():
+        observado = final_metricas[periodo]
+        if (
+            abs(esperado["creditos"] - observado["creditos"]) > 1e-9
+            or abs(esperado["monto"] - observado["monto"]) > 0.01
+        ):
+            raise ValueError(
+                "Validacion critica (reconciliacion): créditos o montos finales "
+                f"no coinciden para el periodo {periodo}."
+            )
+
+
+def _escribir_csv_atomico(df, archivo_salida, run_id):
+    salida = Path(archivo_salida)
+    salida.parent.mkdir(parents=True, exist_ok=True)
+    temporal = None
+    respaldo = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".tmp", prefix=f".{salida.stem}_", dir=salida.parent, delete=False
+        ) as temp_file:
+            temporal = Path(temp_file.name)
+        df.to_csv(temporal, index=False, encoding="utf-8-sig")
+        with temporal.open("a", encoding="utf-8") as temp_file:
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+
+        verificacion = pd.read_csv(temporal, low_memory=False)
+        _validar_dataframe_consolidado(verificacion, "archivo temporal")
+        if len(verificacion) != len(df):
+            raise ValueError("Validacion critica (archivo temporal): el conteo escrito no coincide.")
+
+        if salida.exists():
+            carpeta_respaldo = salida.parent / "respaldo"
+            carpeta_respaldo.mkdir(parents=True, exist_ok=True)
+            respaldo = carpeta_respaldo / f"{salida.stem}_backup_{run_id}{salida.suffix}"
+            shutil.copy2(salida, respaldo)
+
+        os.replace(temporal, salida)
+        temporal = None
+        return str(respaldo) if respaldo else None
+    finally:
+        if temporal and temporal.exists():
+            temporal.unlink()
+
+
+def _guardar_reporte_sincronizacion(reporte, run_id):
+    runs_dir = Path("logs") / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    path_reporte = runs_dir / f"sync_{run_id}.csv"
+    pd.DataFrame(reporte).to_csv(path_reporte, index=False, encoding="utf-8-sig")
+    logger.info("Reporte de sincronizacion generado: %s", path_reporte)
+    return str(path_reporte)
+
+
+def sincronizar_consolidado_autoritativo(archivo_salida, df_nuevo, run_id=None):
+    """Reemplaza de forma autoritativa los periodos presentes en ``df_nuevo``."""
+    run_id = run_id or datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    nuevos = df_nuevo.copy()
+    _validar_dataframe_consolidado(nuevos, "fuente procesada")
+    nuevos["anio"] = pd.to_numeric(nuevos["anio"], errors="raise").astype(int)
+    nuevos["mes"] = pd.to_numeric(nuevos["mes"], errors="raise").astype(int)
+    periodos = nuevos[["anio", "mes"]].drop_duplicates()
+
+    if os.path.exists(archivo_salida):
+        historico = pd.read_csv(archivo_salida, low_memory=False)
+        _validar_dataframe_consolidado(historico, "historico", require_unique_id=False)
+        historico["anio"] = pd.to_numeric(historico["anio"], errors="raise").astype(int)
+        historico["mes"] = pd.to_numeric(historico["mes"], errors="raise").astype(int)
+    else:
+        historico = pd.DataFrame(columns=nuevos.columns)
+
+    historico_periodos = _filtrar_periodos(historico, periodos)
+    reporte = _crear_reporte_sincronizacion(historico_periodos, nuevos)
+    historico_sin_periodos = historico.merge(
+        periodos.assign(_reemplazar=True), on=["anio", "mes"], how="left"
+    )
+    historico_sin_periodos = historico_sin_periodos[
+        historico_sin_periodos["_reemplazar"].isna()
+    ].drop(columns=["_reemplazar"])
+    final = pd.concat([historico_sin_periodos, nuevos], ignore_index=True)
+
+    _validar_dataframe_consolidado(final, "consolidado final")
+    _validar_reconciliacion(historico, nuevos, final, periodos)
+    respaldo = _escribir_csv_atomico(final, archivo_salida, run_id)
+    reporte_path = _guardar_reporte_sincronizacion(reporte, run_id)
+    return {"periodos": reporte, "respaldo": respaldo, "reporte": reporte_path}
 
 
 def _validar_archivo_excel_sii(ruta_archivo):
@@ -156,12 +421,13 @@ def procesar_archivo_sii(ruta_archivo):
     df_final["anio"] = anio
     df_final["estado"] = df_final["estado_nombre"].map(ESTADOS_MX)
     df_final["mes"] = df_final["mes_nombre"].map(MESES_MAP)
+    df_final = df_final.dropna(subset=["estado", "mes", "valor"])
+    df_final["valor"] = pd.to_numeric(df_final["valor"], errors="coerce").fillna(0)
+    dimensiones = ["anio", "estado", "mes", "linea", "producto", "metrica"]
+    df_final = df_final.groupby(dimensiones, as_index=False, dropna=False)["valor"].sum()
     df_final["periodicidad"] = "mensual"
     df_final["fuente"] = "INFONAVIT_SII"
     df_final["timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    df_final = df_final.dropna(subset=["estado", "mes", "valor"])
-    df_final["valor"] = pd.to_numeric(df_final["valor"], errors="coerce").fillna(0)
     df_final["id_reporte"] = df_final.apply(generar_id_reporte, axis=1)
 
     cols_orden = [
@@ -291,7 +557,7 @@ def ejecutar_concentrado(
     ruta_procesados="datos_procesados",
     ruta_error="datos_error",
 ):
-    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_id = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     manifest = _crear_manifest(run_id)
     os.makedirs(ruta_work, exist_ok=True)
     os.makedirs(ruta_procesados, exist_ok=True)
@@ -323,14 +589,7 @@ def ejecutar_concentrado(
                     message="CSV detectado en carpeta; no se procesa automaticamente como entrada de carpeta.",
                 )
 
-    if os.path.exists(archivo_salida):
-        historico = pd.read_csv(archivo_salida)
-        periodos_procesados = historico[["anio", "mes"]].drop_duplicates().assign(_periodo_procesado=True)
-    else:
-        historico = pd.DataFrame()
-        periodos_procesados = pd.DataFrame(columns=["anio", "mes", "_periodo_procesado"])
-
-    bloques_nuevos = []
+    bloques_procesados = []
     archivos_exitosos = []
 
     for f in archivos:
@@ -350,31 +609,36 @@ def ejecutar_concentrado(
         if df_temp is None:
             continue
 
-        df_nuevo = df_temp.merge(periodos_procesados, on=["anio", "mes"], how="left")
-        df_nuevo = df_nuevo[df_nuevo["_periodo_procesado"].isna()].drop(columns=["_periodo_procesado"])
-
-        if not df_nuevo.empty:
-            bloques_nuevos.append(df_nuevo)
-            logger.info("-> %s registros nuevos detectados.", len(df_nuevo))
-        else:
-            logger.info("-> Sin informacion nueva.")
+        bloques_procesados.append(df_temp)
+        logger.info("-> %s registros procesados para sincronizacion autoritativa.", len(df_temp))
 
         archivos_exitosos.append(f)
 
-    if bloques_nuevos:
-        final = pd.concat([historico] + bloques_nuevos, ignore_index=True)
-        final.to_csv(archivo_salida, index=False, encoding="utf-8-sig")
-        logger.info("Archivo '%s' actualizado exitosamente.", archivo_salida)
+    if bloques_procesados:
+        nuevos = pd.concat(bloques_procesados, ignore_index=True)
+        try:
+            resultado = sincronizar_consolidado_autoritativo(
+                archivo_salida, nuevos, run_id=run_id
+            )
+            manifest["synchronization"] = resultado["periodos"]
+            manifest["backup_file"] = resultado["respaldo"]
+            manifest["synchronization_report"] = resultado["reporte"]
+            logger.info("Archivo '%s' sincronizado exitosamente.", archivo_salida)
+        except Exception as exc:
+            manifest["synchronization_error"] = str(exc)
+            _guardar_manifest(manifest)
+            raise
     else:
-        logger.info("No hubo datos nuevos para agregar.")
+        logger.info("No hubo archivos Excel procesados para sincronizar.")
 
     if not mover_procesados:
         if archivos_exitosos:
             logger.info("Movimiento de archivos procesados deshabilitado por configuracion.")
         _guardar_manifest(manifest)
-        return
+        return manifest.get("synchronization", [])
 
     _guardar_manifest(manifest)
+    return manifest.get("synchronization", [])
 
 
 def ejecutar_archivo_excel(
@@ -385,7 +649,7 @@ def ejecutar_archivo_excel(
     ruta_procesados="datos_procesados",
     ruta_error="datos_error",
 ):
-    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_id = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     manifest = _crear_manifest(run_id)
     os.makedirs(ruta_work, exist_ok=True)
     os.makedirs(ruta_procesados, exist_ok=True)

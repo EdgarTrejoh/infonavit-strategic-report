@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 import config
-from sii_excel_etl import ejecutar_archivo_excel, normalizar_estado
+from sii_excel_etl import ejecutar_archivo_excel, generar_id_reporte, normalizar_estado
 
 
 def test_normalizar_estado_uses_configured_aliases(monkeypatch):
@@ -141,7 +141,7 @@ def test_csv_in_input_folder_is_skipped_in_manifest(tmp_path, monkeypatch):
     assert "CSV detectado" in manifest["files"][0]["message"]
 
 
-def test_ejecutar_concentrado_skips_periods_already_processed(tmp_path, monkeypatch):
+def test_ejecutar_concentrado_replaces_periods_already_processed(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
     entrada = tmp_path / "datos_entrada"
@@ -152,7 +152,9 @@ def test_ejecutar_concentrado_skips_periods_already_processed(tmp_path, monkeypa
     pd.DataFrame(
         [
             {
-                "id_reporte": "2026-1-1-L2-Producto A-Monto",
+                "id_reporte": generar_id_reporte(
+                    {"anio": 2026, "mes": 1, "estado": 1, "linea": "L2", "producto": "Producto A", "metrica": "Monto"}
+                ),
                 "anio": 2026,
                 "estado": 1,
                 "mes": 1,
@@ -171,7 +173,9 @@ def test_ejecutar_concentrado_skips_periods_already_processed(tmp_path, monkeypa
         return pd.DataFrame(
             [
                 {
-                    "id_reporte": "2026-1-1-L2-Producto A-Monto",
+                    "id_reporte": generar_id_reporte(
+                        {"anio": 2026, "mes": 1, "estado": 1, "linea": "L2", "producto": "Producto A", "metrica": "Monto"}
+                    ),
                     "anio": 2026,
                     "estado": 1,
                     "mes": 1,
@@ -184,7 +188,9 @@ def test_ejecutar_concentrado_skips_periods_already_processed(tmp_path, monkeypa
                     "timestamp": "2026-01-02T00:00:00",
                 },
                 {
-                    "id_reporte": "2026-2-1-L2-Producto A-Monto",
+                    "id_reporte": generar_id_reporte(
+                        {"anio": 2026, "mes": 2, "estado": 1, "linea": "L2", "producto": "Producto A", "metrica": "Monto"}
+                    ),
                     "anio": 2026,
                     "estado": 1,
                     "mes": 2,
@@ -217,4 +223,7 @@ def test_ejecutar_concentrado_skips_periods_already_processed(tmp_path, monkeypa
 
     assert len(result) == 2
     assert set(result["mes"]) == {1, 2}
-    assert result.loc[result["mes"] == 1, "valor"].iloc[0] == 100.0
+    assert result.loc[result["mes"] == 1, "valor"].iloc[0] == 999.0
+    assert not result["id_reporte"].duplicated().any()
+    backups = list((tmp_path / "respaldo").glob("consolidado_backup_*.csv"))
+    assert len(backups) == 1
