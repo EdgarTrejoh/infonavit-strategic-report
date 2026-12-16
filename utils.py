@@ -8,10 +8,10 @@ def safe_get(df, col):
     return df[col] if col in df.columns else None
 
 
-def mm_formatter(scale=1e9, suffix="MM", decimals=2, thousands_sep=True):
+def mm_formatter(scale=1e9, suffix="mil M", decimals=2, thousands_sep=True):
     """
-    Formateador para eje: Miles de Millones (MM)
-    Ej: 1500000000 -> 1.50 MM
+    Formateador para eje: miles de millones de pesos ("mil M")
+    Ej: 1500000000 -> 1.50 mil M
     """
     # Nota: miles separador opcional para lectura ejecutiva
     if thousands_sep:
@@ -68,7 +68,7 @@ def style_right_axis(ax_right, cfg, line_color=None, label=None):
 
 def set_money_axis_mm(ax_right, cfg, decimals=2):
     """
-    Configura el eje derecho para mostrarse en MM.
+    Configura el eje derecho en miles de millones de pesos ("mil M").
     """
     ax_right.yaxis.set_major_formatter(
         mm_formatter(

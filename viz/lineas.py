@@ -22,6 +22,9 @@ def plot_04_mix_productos(df_master, anio):
     df_yr["mes"] = df_yr["fecha"].dt.month
     pivot = df_yr.pivot_table(index="mes", columns="linea_viz", values="Monto", aggfunc="sum").fillna(0)
     pivot = pivot.reindex(range(1, 13), fill_value=0)
+    meses_con_dato = pivot.index[pivot.sum(axis=1) > 0]
+    if len(meses_con_dato):
+        pivot = pivot.loc[: int(meses_con_dato.max())]
 
     diccionario_colores = {
         "Línea II: Adquisición de suelo para uso habitacional": "#6F7271",
@@ -46,11 +49,12 @@ def plot_04_mix_productos(df_master, anio):
     ax.spines["left"].set_color("#dddddd")
     ax.spines["bottom"].set_color("#dddddd")
     
-    ax.set_xticklabels(["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"], rotation=0, fontsize=13)
+    ax.set_xticklabels(["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"][:len(pivot)], rotation=0, fontsize=13)
     ax.yaxis.set_major_formatter(formatter_human)
     ax.legend(bbox_to_anchor=(1.01, 1), loc="upper left", fontsize=10, frameon=False)
-    plt.figtext(0.01, 0.01, "Fuente: Elaboración propia con datos del Sistema de Información INFONAVIT", fontsize=9, color="gray", style="italic")
-    fig.tight_layout(rect=[0, 0.03, 0.82, 1])
+    plt.figtext(0.01, 0.025, "Fuente: Elaboración propia con datos del Sistema de Información INFONAVIT", fontsize=9, color="gray", style="italic")
+    agregar_pie_quiebre_mezcla(fig)
+    fig.tight_layout(rect=[0, 0.05, 0.82, 1])
     savefig(f"04_mix_productos_{anio}.png")
 
 def plot_11_ticket_real_linea(df_linea):

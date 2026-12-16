@@ -160,12 +160,34 @@ def savefig(name: str):
     plt.close()
 
 def human_format(x, pos=None):
+    """Un solo criterio de unidades en todo el reporte.
+
+    Miles de millones de pesos se rotulan "mil M" (antes convivían "MM",
+    "M" y "miles de Millones" y el lector traducía en cada página).
+    """
     x = float(x) if x is not None else 0.0
-    if x >= 1e12: return f"{x*1e-12:,.1f}B"
-    if x >= 1e9: return f"{x*1e-9:,.1f}MM"
-    if x >= 1e6: return f"{x*1e-6:,.1f}M"
-    if x >= 1e3: return f"{x*1e-3:,.0f}k"
-    return f"{x:,.0f}"
+    signo = "-" if x < 0 else ""
+    x = abs(x)
+    if x >= 1e9: return f"{signo}{x*1e-9:,.1f} mil M"
+    if x >= 1e6: return f"{signo}{x*1e-6:,.1f} M"
+    if x >= 1e3: return f"{signo}{x*1e-3:,.0f} k"
+    return f"{signo}{x:,.0f}"
+
+
+def agregar_pie_quiebre_mezcla(fig=None):
+    """Pie corto de quiebre de mezcla en gráficas mensuales afectadas.
+
+    main.py inyecta config.PIE_QUIEBRE_MEZCLA solo cuando
+    report_metrics.detectar_quiebres_mezcla encuentra un quiebre; si no
+    hay quiebre, no se pinta nada y la gráfica queda como antes.
+    """
+    pie = getattr(config, "PIE_QUIEBRE_MEZCLA", "") or ""
+    if not pie:
+        return
+    (fig or plt.gcf()).text(
+        0.01, 0.005, pie, fontsize=9, color="#691C32", style="italic",
+        fontweight="bold",
+    )
 
 formatter_human = mtick.FuncFormatter(human_format)
 
@@ -390,4 +412,4 @@ def _helper_barra_simple_ticket(df, x_col, y_col, titulo, archivo_salida, color_
 # PLOTS (1..)
 # =====================================================================
 
-__all__ = ['_smart_label_positioner', '_smart_scatter_labeling', 'savefig', 'human_format', 'formatter_human', 'calcular_crecimiento_yoy', '_helper_doble_eje_barras', '_helper_share_horizontal', '_helper_barra_simple_ticket']
+__all__ = ['_smart_label_positioner', '_smart_scatter_labeling', 'savefig', 'human_format', 'agregar_pie_quiebre_mezcla', 'formatter_human', 'calcular_crecimiento_yoy', '_helper_doble_eje_barras', '_helper_share_horizontal', '_helper_barra_simple_ticket']

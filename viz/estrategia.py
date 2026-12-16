@@ -579,7 +579,7 @@ def plot_22_reporte_ejecutivo(df_master, anio):
 
     # 3. Dibujar Filas
     for i, (idx, row) in enumerate(resumen.iterrows()):
-        y_pos = 0.75 - (i * 0.12)
+        y_pos = 0.78 - (i * 0.085)
         
         # Nombre Producto
         ax.text(col_x[0], y_pos, idx, fontsize=12, fontweight="bold", ha="center")
@@ -607,11 +607,17 @@ def plot_22_reporte_ejecutivo(df_master, anio):
     meses_es = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
     ventana_label = f"{meses_es[0]}-{meses_es[mes_corte - 1]}"
 
+    creditos_actual = float(df[df["fecha"].dt.year == anio]["Num_Creditos"].sum()) if "Num_Creditos" in df.columns else 0.0
     plt.suptitle(f"Resumen Ejecutivo de Colocación ({anio})", fontsize=15, fontweight="bold", y=0.98)
-    plt.figtext(0.5, 0.11, f"Comparación YTD comparable: {ventana_label} {anio} vs {ventana_label} {anio_previo}",
+    plt.figtext(0.5, 0.205, f"Comparación YTD comparable: {ventana_label} {anio} vs {ventana_label} {anio_previo}",
                 ha="center", fontsize=9, color="gray", style="italic")
-    plt.figtext(0.5, 0.045, f"Total Colocado: ${human_format(total_actual)} | Variación Total: {variacion_total:+.1f}%", 
+    plt.figtext(0.5, 0.145, f"Total Colocado: ${human_format(total_actual)} | Variación Total: {variacion_total:+.1f}% | Créditos formalizados: {creditos_actual:,.0f}",
                 ha="center", fontsize=12, fontweight="bold", bbox=dict(boxstyle="round,pad=0.5", fc="#f5f5f5", ec="#dddddd"))
+    nota = getattr(config, "NOTA_METODOLOGICA", "") or ""
+    if nota:
+        import textwrap as _textwrap
+        plt.figtext(0.5, 0.012, "\n".join(_textwrap.wrap(nota, width=175)),
+                    ha="center", va="bottom", fontsize=7.5, color="#555555", style="italic")
 
     plt.tight_layout()
     savefig("22_reporte_ejecutivo.png")
