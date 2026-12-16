@@ -26,20 +26,32 @@ PDF_REPORT = None  # Aquí se guardará el objeto PDFPages
 PDF_FIGURE_SCALE = 0.78
 LOG_FILE = None
 
-# 2. Configuración de Tiempo (Valores por defecto)
-ANIO_ANALISIS = 2024
-ANIO_OBJETIVO = 2025
-ANIO_PREVIO = 2023
-ANIO_HISTORICO_INICIO = 2022
-FECHA_INICIO_ANIO_ANALISIS = "2024-01-01"
-FECHA_INICIO_FILTROS = "2022-01-01"
+# 2. Configuración de Tiempo
+# Sin valores por defecto: los periodos SOLO vienen de config.yaml vía
+# main.cargar_configuracion_yaml(). Antes había años 2024/2025 de respaldo
+# y una falla de carga del YAML podía generar en silencio un reporte con
+# periodos incorrectos; ahora quedan en None y la validación aborta.
+ANIO_ANALISIS = None
+ANIO_OBJETIVO = None
+ANIO_PREVIO = None
+ANIO_HISTORICO_INICIO = None
+FECHA_INICIO_ANIO_ANALISIS = None
+FECHA_INICIO_FILTROS = None
+
+# Contexto de corte/quiebre que main.py inyecta tras el ETL (ver
+# report_metrics.detectar_corte / detectar_quiebres_mezcla).
+CORTE = None
+QUIEBRES_MEZCLA = []
+NOTA_PORTADA = ""
+NOTA_METODOLOGICA = ""
+PIE_QUIEBRE_MEZCLA = ""
 
 # 3. Métricas
 MET_MONTO = "Monto de crédito Infonavit"
 MET_NUM = "Número de créditos formalizados"
 
 # 3.1 Base de datos
-DATABASE_ENABLED = True
+DATABASE_ENABLED = False
 DATABASE_FAIL_ON_ERROR = False
 DATABASE_HEALTH_CHECK = True
 
@@ -80,7 +92,7 @@ class VizConfig:
     # -------------------------
     # Unidades / formato
     # -------------------------
-    MONEY_UNIT_LABEL: str = "MM"
+    MONEY_UNIT_LABEL: str = "mil M"
     MONEY_UNIT_SCALE: float = 1e9
 
     # -------------------------

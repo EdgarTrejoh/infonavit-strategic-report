@@ -83,17 +83,43 @@ def plot_02_volumen_nacional(df_global):
                 xytext=xytext, textcoords="offset points", ha=ha,
                 arrowprops=dict(arrowstyle="->", color="black", connectionstyle="arc3,rad=.2"),
                 fontsize=10, fontweight="bold", color="#10312B")
-    plt.figtext(0.01, 0.01, "Fuente: Elaboración propia con datos del Sistema de Información INFONAVIT", fontsize=9, color="gray", style="italic")
-    fig.tight_layout(rect=[0, 0.03, 1, 1])
+    plt.figtext(0.01, 0.025, "Fuente: Elaboración propia con datos del Sistema de Información INFONAVIT", fontsize=9, color="gray", style="italic")
+    agregar_pie_quiebre_mezcla(fig)
+    fig.tight_layout(rect=[0, 0.05, 1, 1])
     savefig("02_volumen_nacional.png")
 
-def plot_03_ticket_nacional(df_global):
+def plot_03_ticket_nacional(df_global, df_master=None):
+    """Dos tickets, no uno: vivienda Línea II titular, total secundario.
+
+    El ticket total incluye Mejoravit y se mueve con la mezcla (Mejoravit
+    lo suaviza por volumen); el de vivienda Línea II es el titular para
+    precio de vivienda y capacidad de compra.
+    """
     # CORRECCIÓN: Usar config.FECHA_INICIO_FILTROS
     df_zoom = df_global[df_global.index >= config.FECHA_INICIO_FILTROS]
 
     fig, ax = plt.subplots(figsize=(14, 8))
-    ax.plot(df_zoom.index, df_zoom["Ticket_Promedio"], color="#BC955C", linewidth=3)
-    ax.fill_between(df_zoom.index, df_zoom["Ticket_Promedio"], color="#DDC9A3", alpha=0.09)
+    serie_vivienda = None
+    if df_master is not None and "linea" in df_master.columns:
+        viv = df_master[
+            df_master["linea"].astype(str).str.contains("Línea II", na=False)
+            & df_master["linea"].astype(str).str.contains("vivienda", case=False, na=False)
+        ]
+        if not viv.empty:
+            g = viv.groupby("fecha").agg({"Monto": "sum", "Num_Creditos": "sum"})
+            g = g[g["Num_Creditos"] > 0]
+            serie_vivienda = (g["Monto"] / g["Num_Creditos"])
+            serie_vivienda = serie_vivienda[serie_vivienda.index >= config.FECHA_INICIO_FILTROS]
+    if serie_vivienda is not None and not serie_vivienda.empty:
+        ax.plot(serie_vivienda.index, serie_vivienda, color="#691C32", linewidth=3,
+                label="Ticket vivienda Línea II (titular)")
+        ax.fill_between(serie_vivienda.index, serie_vivienda, color="#691C32", alpha=0.07)
+    ax.plot(df_zoom.index, df_zoom["Ticket_Promedio"], color="#BC955C", linewidth=2.5,
+            linestyle="--" if serie_vivienda is not None else "-",
+            label="Ticket total (incluye Mejoravit; se mueve con la mezcla)")
+    if serie_vivienda is None:
+        ax.fill_between(df_zoom.index, df_zoom["Ticket_Promedio"], color="#DDC9A3", alpha=0.09)
+    ax.legend(frameon=False, loc="upper left", fontsize=11)
     ax.set_title("Evolución del Ticket Promedio ($ corrientes)", loc="left", fontweight="bold", fontsize=15, color="#333333", pad=10)
     ax.grid(True, axis="y", linestyle="--", alpha=0.35, color="gray")
     ax.grid(False, axis="x")
@@ -106,9 +132,10 @@ def plot_03_ticket_nacional(df_global):
     ax.xaxis.set_major_locator(mdates.YearLocator(1))
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
 
-    fecha_max = df_zoom["Ticket_Promedio"].idxmax()
-    valor_max = float(df_zoom["Ticket_Promedio"].max())
-    valor_min = float(df_zoom["Ticket_Promedio"].min())
+    serie_titular = serie_vivienda if (serie_vivienda is not None and not serie_vivienda.empty) else df_zoom["Ticket_Promedio"]
+    fecha_max = serie_titular.idxmax()
+    valor_max = float(serie_titular.max())
+    valor_min = float(min(serie_titular.min(), df_zoom["Ticket_Promedio"].min()))
     ax.set_ylim(bottom=valor_min * 0.95, top=valor_max * 1.20)
 
     x_min, x_max = ax.get_xlim()
@@ -121,8 +148,9 @@ def plot_03_ticket_nacional(df_global):
                 xytext=xytext, textcoords="offset points", ha=ha,
                 arrowprops=dict(arrowstyle="->", color="black", connectionstyle="arc3,rad=.2"),
                 fontsize=10, fontweight="bold", color="#BC955C")
-    plt.figtext(0.01, 0.01, "Fuente: Elaboración propia con datos del Sistema de Información INFONAVIT", fontsize=9, color="gray", style="italic")
-    fig.tight_layout(rect=[0, 0.03, 1, 1])
+    plt.figtext(0.01, 0.025, "Fuente: Elaboración propia con datos del Sistema de Información INFONAVIT", fontsize=9, color="gray", style="italic")
+    agregar_pie_quiebre_mezcla(fig)
+    fig.tight_layout(rect=[0, 0.05, 1, 1])
     savefig("03_ticket_nacional.png")
 
 def plot_06_crecimiento_yoy(df_global):
@@ -137,6 +165,11 @@ def plot_06_crecimiento_yoy(df_global):
 
     fig, ax = plt.subplots(figsize=(14, 6.5))
     bars = ax.bar(data_plot.index, data_plot, color=colores, width=0.75, alpha=0.90)
+    for quiebre in getattr(config, "QUIEBRES_MEZCLA", []) or []:
+        mes_q = int(quiebre.get("mes", 0))
+        if mes_q in list(data_plot.index):
+            bars[list(data_plot.index).index(mes_q)].set_hatch("///")
+            bars[list(data_plot.index).index(mes_q)].set_edgecolor("#691C32")
     ax.set_title(f"Indicador de Variación: {col_plot} (%)", loc="left", fontweight="bold", fontsize=15, color="#333333", pad=10)
     ax.set_ylabel("Variación % vs Año Anterior", fontsize=12)
     ax.axhline(0, color="black", linewidth=1)
@@ -166,8 +199,9 @@ def plot_06_crecimiento_yoy(df_global):
         ax.text(bar.get_x() + bar.get_width() / 2, y, f"{h:+.1f}%",
                 ha="center", va=va, fontsize=9, fontweight="bold", color="#333333", path_effects=peff)
 
-    plt.figtext(0.01, 0.01, "Fuente: Elaboración propia con datos del Sistema de Información INFONAVIT", fontsize=9, color="gray", style="italic")
-    fig.tight_layout(rect=[0, 0.03, 1, 1])
+    plt.figtext(0.01, 0.025, "Fuente: Elaboración propia con datos del Sistema de Información INFONAVIT", fontsize=9, color="gray", style="italic")
+    agregar_pie_quiebre_mezcla(fig)
+    fig.tight_layout(rect=[0, 0.05, 1, 1])
     savefig("06_crecimiento_yoy.png")
 
 def plot_08_ciclos_estacionalidad(df_global):
@@ -345,6 +379,11 @@ def plot_28_face_to_face(df_raw_monto, anios):
     # Pivot: Mes vs Año
     pivot = df.pivot_table(index=df["fecha"].dt.month, columns=df["fecha"].dt.year, values=col_valor, aggfunc="sum").fillna(0)
     pivot = pivot.reindex(range(1, 13), fill_value=0)
+    # Ocultar meses del año actual aún sin dato (no comparar contra vacío).
+    if anio_curr in pivot.columns:
+        meses_con_dato = pivot.index[pivot[anio_curr] > 0]
+        if len(meses_con_dato):
+            pivot = pivot.loc[: int(meses_con_dato.max())]
     
     # Asegurar columnas
     if anio_prev not in pivot.columns: pivot[anio_prev] = 0
@@ -353,7 +392,7 @@ def plot_28_face_to_face(df_raw_monto, anios):
     # 2. Configuración del Plot
     fig, ax = plt.subplots(figsize=(14, 8))
     
-    indices = np.arange(12)
+    indices = np.arange(len(pivot))
     width = 0.38
     
     # Colores: 2023 (Gris Claro, contexto) vs 2024 (Vino, protagonista)
@@ -363,6 +402,12 @@ def plot_28_face_to_face(df_raw_monto, anios):
     # Barras
     bars_prev = ax.bar(indices - width/2, pivot[anio_prev], width, label=str(anio_prev), color=color_prev)
     bars_curr = ax.bar(indices + width/2, pivot[anio_curr], width, label=str(anio_curr), color=color_curr)
+    for quiebre in getattr(config, "QUIEBRES_MEZCLA", []) or []:
+        mes_q = int(quiebre.get("mes", 0))
+        if mes_q in list(pivot.index):
+            barra_q = bars_curr[list(pivot.index).index(mes_q)]
+            barra_q.set_hatch("///")
+            barra_q.set_edgecolor("#691C32")
 
     # 3. Lógica de "Deltas" (Variaciones)
     for i in indices:
@@ -406,7 +451,7 @@ def plot_28_face_to_face(df_raw_monto, anios):
     ax.yaxis.set_major_formatter(formatter_human)
     
     ax.set_xticks(indices)
-    ax.set_xticklabels(["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"], fontsize=11)
+    ax.set_xticklabels(["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"][:len(pivot)], fontsize=11)
     
     # Margen superior extra para los badges
     max_global = pivot.max().max()
@@ -421,7 +466,8 @@ def plot_28_face_to_face(df_raw_monto, anios):
     ax.spines['right'].set_visible(False)
     ax.grid(True, axis='y', linestyle='--', alpha=0.3)
 
-    plt.tight_layout()
+    agregar_pie_quiebre_mezcla(fig)
+    plt.tight_layout(rect=[0, 0.04, 1, 1])
     savefig("28_face_to_face.png")
 
 def plot_29_distribucion_volatilidad_yoy(df_master, anio_fin):
@@ -534,6 +580,11 @@ def crear_portada_pdf():
     anio_inicio = getattr(config, "ANIO_HISTORICO_INICIO", config.ANIO_PREVIO)
     ax.text(0.5, 0.54, f"INFONAVIT {anio_inicio} - {config.ANIO_OBJETIVO}", ha="center", fontsize=18)
     ax.text(0.5, 0.42, "Autor: Edgar Trejo (@etrejoh)", ha="center", fontsize=12, color="#333333")
+    nota_portada = getattr(config, "NOTA_PORTADA", "") or ""
+    if nota_portada:
+        ax.text(0.5, 0.46, nota_portada, ha="center", fontsize=11,
+                color="#691C32", fontweight="bold", wrap=True,
+                bbox=dict(boxstyle="round,pad=0.5", fc="#f5f5f5", ec="#dddddd"))
     ax.text(
         0.5,
         0.34,
